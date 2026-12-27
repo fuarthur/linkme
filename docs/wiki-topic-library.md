@@ -105,12 +105,37 @@ WikiTopicReferences.canonical(value: String): String?
 The pure reader consumes an already decompressed TSV Reader, leaves closing it
 to the caller, and throws `IllegalArgumentException` for corrupt data instead of
 returning a partial library. The immutable index precomputes normalized search
-fields and sorts topics by normalized title, literal title, then ID. Search
-priority is exact title, title prefix, word prefix, title substring, all query
+fields and sorts topics by normalized title, literal title, then ID.
+You can type `sao paulo` to find São Paulo or `pokemon go` to find Pokémon Go.
+The search ignores common Latin accents in titles, descriptions, and field
+names. It keeps the original display text and stored identities.
+
+Search ranks the exact spelling first, then an exact title match without
+accents. Next come a title prefix, word prefix, title substring, all query
 words in the title, description/combined title-description matches, then domain
 matches. Ties retain library order. Unknown domains and nonpositive limits return
 empty results; a blank query with the default limit returns all 30,919 rows for a
 virtualized list. The index never resolves starter aliases or writes selections.
+
+### Check search without accents
+
+The bundled catalog contains 517 titles that become ASCII when you remove
+combining marks. Five spellings are ambiguous. For example, Hue is a color
+property and Huế is a city. Searching either spelling puts that topic first
+and keeps the other result available.
+
+The JVM regression test checks the first Wikidata ID returned for each of the
+512 remaining titles. It uses generated full-title queries, so these results
+describe spelling coverage only.
+
+| Query spelling | [Previous index](https://github.com/fuarthur/linkme/commit/d617e41443e66e4aef44ef88b15aa446f4254115) | Accent-aware index |
+|---|---:|---:|
+| Original | 512/512 | 512/512 |
+| Without accents | 7/512 | 512/512 |
+
+```sh
+./gradlew -PuseEmulators=true :app:testDebugUnitTest --tests '*WikiTopicIndexTest.ranksEveryUnambiguousAsciiVariantFirstInTheBundledLibrary'
+```
 
 ## Provenance, credit, and licenses
 

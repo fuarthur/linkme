@@ -2,6 +2,7 @@ package com.ams.linkme.domain
 
 import java.io.File
 import java.io.StringReader
+import java.text.Normalizer
 import java.util.zip.GZIPInputStream
 import org.junit.Assert.*
 import org.junit.Test
@@ -11,6 +12,12 @@ class WikiTopicIndexTest {
 
     private fun read(vararg rows: String): WikiTopicIndex =
         WikiTopicIndex.read(StringReader(header + rows.joinToString("\n") + "\n"))
+
+    private fun bundledLibrary(): WikiTopicIndex {
+        val asset = File("src/main/assets/wiki-topics/topics.tsv.gz")
+        assertTrue("The full offline snapshot must exist", asset.isFile)
+        return GZIPInputStream(asset.inputStream()).bufferedReader(Charsets.UTF_8).use(WikiTopicIndex::read)
+    }
 
     @Test
     fun readsEverySenseAndKeepsFullTitlesAndLiteralValues() {
@@ -40,6 +47,28 @@ class WikiTopicIndexTest {
         assertEquals(listOf("Q1", "Q2"), index.search("java", limit = 2).map { it.wikidataId })
         assertEquals(index.topics, index.search(""))
         assertEquals(index.search("java"), index.search("java"))
+    }
+
+    @Test
+    fun ignoresLatinAccentsForSearchButKeepsExactSpellingsFirstAndValuesDistinct() {
+        val index = read(
+            "Q1\tCafe\tFood\tcoffee shop\tCafe",
+            "Q2\tCafé\tFood\tcoffee shop\tCafé",
+            "Q3\tCafe music\tMusic\ta style of music\tCafe music",
+        )
+        assertEquals(listOf("Cafe", "Café", "Cafe music"), index.search("cafe").map { it.value })
+        assertEquals(listOf("Café", "Cafe"), index.search("CAFE\u0301", limit = 2).map { it.value })
+        assertEquals("Café", index.search("café", "Food", limit = 1).single().value)
+    }
+
+    @Test
+    fun keepsNonLatinLetterMarksDistinct() {
+        val index = read(
+            "Q1\tмаи\tLanguage\tfirst example\tмаи",
+            "Q2\tмай\tLanguage\tsecond example\tмай",
+        )
+        assertEquals("май", index.search("маи\u0306").single().title)
+        assertEquals("маи", index.search("маи").single().title)
     }
 
     @Test
@@ -127,10 +156,36 @@ class WikiTopicIndexTest {
     }
 
     @Test
+    fun findsAccentedTitlesAndDescriptionsInTheBundledLibrary() {
+        val index = bundledLibrary()
+        assertEquals("Pokémon Go", index.search("pokemon go", "Games & sports").firstOrNull()?.title)
+        assertEquals("Bogotá", index.search("bogota", limit = 1).firstOrNull()?.title)
+        assertEquals("São Paulo", index.search("sao paulo").firstOrNull()?.title)
+        assertEquals("Cogito, ergo sum", index.search("rene descartes").firstOrNull()?.title)
+        assertEquals(listOf("Hue", "Huế"), index.search("hue", limit = 2).map { it.value })
+        assertEquals(listOf("Huế", "Hue"), index.search("huế", limit = 2).map { it.value })
+    }
+
+    @Test
+    fun ranksEveryUnambiguousAsciiVariantFirstInTheBundledLibrary() {
+        val index = bundledLibrary()
+        val marks = Regex("""\p{M}+""")
+        val bySpelling = index.topics.groupBy { topic ->
+            Normalizer.normalize(topic.title, Normalizer.Form.NFD).replace(marks, "").lowercase()
+        }
+        val variants = bySpelling.mapNotNull { (query, topics) ->
+            val topic = topics.singleOrNull() ?: return@mapNotNull null
+            if (query.all { it.code < 128 } && topic.title.any { it.code >= 128 }) query to topic else null
+        }
+        assertEquals(512, variants.size)
+        fun firstId(query: String) = index.search(query, limit = 1).singleOrNull()?.wikidataId
+        assertEquals(variants.size, variants.count { (_, topic) -> firstId(topic.title) == topic.wikidataId })
+        assertEquals(variants.size, variants.count { (query, topic) -> firstId(query) == topic.wikidataId })
+    }
+
+    @Test
     fun fullSnapshotRetainsAll30919IdentitiesAnd152References() {
-        val asset = File("src/main/assets/wiki-topics/topics.tsv.gz")
-        assertTrue("The full offline snapshot must exist", asset.isFile)
-        val index = GZIPInputStream(asset.inputStream()).bufferedReader(Charsets.UTF_8).use(WikiTopicIndex::read)
+        val index = bundledLibrary()
         assertEquals(30919, index.size)
         assertEquals(23, index.domains.size)
         assertEquals(30919, index.topics.map { it.wikidataId }.distinct().size)
