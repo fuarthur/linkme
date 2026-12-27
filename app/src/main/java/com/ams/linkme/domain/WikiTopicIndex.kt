@@ -27,14 +27,13 @@ class WikiTopicIndex private constructor(entries: List<Entry>) {
      */
     fun search(query: String, domain: String? = null, limit: Int = Int.MAX_VALUE): List<WikiTopic> {
         if (limit <= 0 || (domain != null && domain !in knownDomains)) return emptyList()
-        val needle = folded(query)
+        val terms = SearchTerms(query)
         val candidates = if (domain == null) entries else entries.filter { it.topic.domain == domain }
-        if (needle.isEmpty()) return candidates.asSequence().take(limit).map { it.topic }.toList()
-        val words = needle.split(' ').filter { it.isNotEmpty() }
+        if (terms.key.isEmpty()) return candidates.asSequence().take(limit).map { it.topic }.toList()
         // Buckets retain pre-sorted order without sorting 31k pairs for each keystroke.
-        val ranked = Array(7) { mutableListOf<WikiTopic>() }
+        val ranked = Array(8) { mutableListOf<WikiTopic>() }
         for (entry in candidates) {
-            val rank = entry.rank(needle, words) ?: continue
+            val rank = entry.rank(terms) ?: continue
             ranked[rank].add(entry.topic)
         }
         val result = ArrayList<WikiTopic>(minOf(limit, candidates.size))
@@ -47,20 +46,28 @@ class WikiTopicIndex private constructor(entries: List<Entry>) {
         return result
     }
 
+    private class SearchTerms(query: String) {
+        val literal = folded(query)
+        val key = withoutLatinAccents(literal)
+        val words = key.split(' ')
+    }
+
     private class Entry(val topic: WikiTopic) {
         val title = folded(topic.title)
-        private val description = folded(topic.description)
-        private val domain = folded(topic.domain)
+        private val titleKey = withoutLatinAccents(title)
+        private val description = withoutLatinAccents(folded(topic.description))
+        private val domain = withoutLatinAccents(folded(topic.domain))
 
-        fun rank(needle: String, words: List<String>): Int? =
+        fun rank(terms: SearchTerms): Int? =
             when {
-                title == needle -> 0
-                title.startsWith(needle) -> 1
-                hasWordPrefix(title, needle) -> 2
-                title.contains(needle) -> 3
-                words.size > 1 && words.all { title.contains(it) } -> 4
-                description.contains(needle) || words.all { title.contains(it) || description.contains(it) } -> 5
-                domain.contains(needle) -> 6
+                title == terms.literal -> 0
+                titleKey == terms.key -> 1
+                titleKey.startsWith(terms.key) -> 2
+                hasWordPrefix(titleKey, terms.key) -> 3
+                titleKey.contains(terms.key) -> 4
+                terms.words.size > 1 && terms.words.all { titleKey.contains(it) } -> 5
+                terms.words.all { titleKey.contains(it) || description.contains(it) } -> 6
+                domain.contains(terms.key) -> 7
                 else -> null
             }
     }
@@ -68,6 +75,7 @@ class WikiTopicIndex private constructor(entries: List<Entry>) {
     companion object {
         private const val HEADER = "wikidata_id\ttitle\tdomain\tdescription\tvalue"
         private val QID = Regex("Q[1-9][0-9]*")
+        private val LATIN_ACCENTS = Regex("""([a-z])[\u0300-\u036f]+""")
 
         /**
          * Reads the five-column TSV after decompression. Invalid data throws one
@@ -144,6 +152,12 @@ class WikiTopicIndex private constructor(entries: List<Entry>) {
         }
 
         private fun folded(value: String): String = cleaned(value).lowercase(Locale.ROOT)
+
+        private fun withoutLatinAccents(value: String): String {
+            if (value.all { it.code < 128 }) return value
+            val decomposed = Normalizer.normalize(value, Normalizer.Form.NFD)
+            return Normalizer.normalize(LATIN_ACCENTS.replace(decomposed, "$1"), Normalizer.Form.NFC)
+        }
 
         private fun hasWordPrefix(text: String, needle: String): Boolean {
             var from = 0
